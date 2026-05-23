@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Pencil, Trash2, Loader2, Users as UsersIcon } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { Plus, Pencil, Trash2, Loader2, Users as UsersIcon, ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 import Header from "@/components/Header";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ const emptyForm: FormState = { name: "", role: "", responsibilities: "" };
 
 const Users = () => {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserRecord | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -231,6 +233,19 @@ const Users = () => {
             </Table>
           )}
         </div>
+
+        {/* Guided Journey CTA */}
+        {!isLoading && !isError && users.length > 0 && (
+          <div className="mt-8 flex justify-end">
+            <Button
+              onClick={() => navigate('/?journey=true')}
+              className="gap-2"
+            >
+              Continue to Meeting Intake
+              <ArrowRight className="w-4 h-4" />
+            </Button>
+          </div>
+        )}
       </main>
 
       {/* Add / Edit Dialog */}

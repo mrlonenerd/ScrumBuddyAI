@@ -1,4 +1,6 @@
 import { pool } from "./db";
+import { runAuthMigrations } from "./migrateAuth";
+import { runOnboardingMigrations } from "./migrateOnboarding";
 
 export async function runMigrations(): Promise<void> {
   const client = await pool.connect();
@@ -6,6 +8,10 @@ export async function runMigrations(): Promise<void> {
     await client.query("BEGIN");
 
     await client.query(`CREATE EXTENSION IF NOT EXISTS "pgcrypto"`);
+
+    await client.query(`ALTER TABLE users ENABLE ROW LEVEL SECURITY`);
+    await client.query(`ALTER TABLE meetings ENABLE ROW LEVEL SECURITY`);
+    await client.query(`ALTER TABLE tasks ENABLE ROW LEVEL SECURITY`);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS users (
@@ -42,9 +48,17 @@ export async function runMigrations(): Promise<void> {
         priority VARCHAR(20) CHECK (priority IN ('low', 'medium', 'high')),
         trello_card_id VARCHAR(255),
         trello_card_url VARCHAR(500),
+        jira_issue_key VARCHAR(255),
+        jira_issue_url VARCHAR(500),
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
     `);
+
+    // ─── Idempotent column additions ─────────────────────────────────────────
+    await client.query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'`);
+    await client.query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS confidence_score INTEGER`);
+    await client.query(`ALTER TABLE tasks ALTER COLUMN meeting_id DROP NOT NULL`);
+    await client.query(`ALTER TABLE meetings ADD COLUMN IF NOT EXISTS context TEXT`);
 
     // Seed default team members — idempotent (safe to run on every restart)
     const seeds = [
@@ -65,6 +79,12 @@ export async function runMigrations(): Promise<void> {
 
     await client.query("COMMIT");
     console.log("[DB] Migrations complete.");
+
+    // Run auth migrations in a separate transaction
+    await runAuthMigrations();
+
+    // Run onboarding migrations
+    await runOnboardingMigrations();
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;

@@ -6,9 +6,10 @@ import { ProcessTranscriptRequest, ProcessTranscriptResponse } from "../types";
 
 const router = Router();
 
-// POST /process-transcript
+// POST /process-transcript[?persist=false]
 router.post("/", async (req: Request, res: Response) => {
   const { transcript, participants } = req.body as ProcessTranscriptRequest;
+  const shouldPersist = req.query["persist"] !== "false";
 
   if (!transcript || typeof transcript !== "string" || transcript.trim() === "") {
     res.status(400).json({ error: "transcript is required and must be a non-empty string." });
@@ -27,42 +28,47 @@ router.post("/", async (req: Request, res: Response) => {
     // Step B — Role-based task assignment (async, fetches users from DB)
     const assignedTasks = await assignTasks(extracted.tasks);
 
-    // Step C — Persist meeting
-    const { rows: meetingRows } = await pool.query<{ id: string }>(
-      `INSERT INTO meetings (transcript, participants, summary, total_tasks, total_blockers)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id`,
-      [
-        transcript,
-        participants,
-        extracted.managerReport.summary,
-        assignedTasks.length,
-        extracted.blockers.length,
-      ]
-    );
-    const meetingId = meetingRows[0].id;
+    let meetingId: string | undefined;
 
-    // Step D — Persist each task
-    for (const task of assignedTasks) {
-      await pool.query(
-        `INSERT INTO tasks
-           (meeting_id, title, description, assignee_id, assignee_name, assignee_role, due_date, priority)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    if (shouldPersist) {
+      // Step C — Persist meeting
+      const { rows: meetingRows } = await pool.query<{ id: string }>(
+        `INSERT INTO meetings (transcript, participants, summary, total_tasks, total_blockers)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id`,
         [
-          meetingId,
-          task.title,
-          task.description,
-          task.assigneeId || null,
-          task.assigneeName,
-          task.assigneeRole,
-          task.dueDate || null,
-          task.priority,
+          transcript,
+          participants,
+          extracted.managerReport.summary,
+          assignedTasks.length,
+          extracted.blockers.length,
         ]
       );
+      meetingId = meetingRows[0].id;
+
+      // Step D — Persist each task
+      for (const task of assignedTasks) {
+        await pool.query(
+          `INSERT INTO tasks
+             (meeting_id, title, description, assignee_id, assignee_name, assignee_role, due_date, priority, confidence_score)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [
+            meetingId,
+            task.title,
+            task.description,
+            task.assigneeId || null,
+            task.assigneeName,
+            task.assigneeRole,
+            task.dueDate || null,
+            task.priority,
+            task.confidenceScore,
+          ]
+        );
+      }
     }
 
     const response: ProcessTranscriptResponse = {
-      meetingId,
+      ...(meetingId !== undefined ? { meetingId } : {}),
       updates: extracted.updates,
       blockers: extracted.blockers,
       tasks: assignedTasks,

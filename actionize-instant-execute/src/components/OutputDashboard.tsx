@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Users, AlertTriangle, ListTodo, BarChart3, Send } from "lucide-react";
+import { Users, AlertTriangle, ListTodo, BarChart3, Send, Bug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ParticipantUpdates from "./ParticipantUpdates";
@@ -8,7 +8,7 @@ import TasksPanel from "./TasksPanel";
 import ManagerReport from "./ManagerReport";
 import type { MeetingResult } from "@/data/mockData";
 import { toast } from "sonner";
-import { sendTasksToTrello } from "@/services/api";
+import { sendTasksToTrello, sendTasksToJira } from "@/services/api";
 
 interface OutputDashboardProps {
   result: MeetingResult;
@@ -17,10 +17,11 @@ interface OutputDashboardProps {
 
 const OutputDashboard = ({ result, meetingId }: OutputDashboardProps) => {
   const [activeTab, setActiveTab] = useState("updates");
-  const [isSending, setIsSending] = useState(false);
+  const [isSendingTrello, setIsSendingTrello] = useState(false);
+  const [isSendingJira, setIsSendingJira] = useState(false);
 
   const handleSendToTrello = async () => {
-    setIsSending(true);
+    setIsSendingTrello(true);
     try {
       const { created, failed } = await sendTasksToTrello(meetingId, result.tasks);
       if (failed > 0) {
@@ -36,7 +37,28 @@ const OutputDashboard = ({ result, meetingId }: OutputDashboardProps) => {
       const message = err instanceof Error ? err.message : "Unknown error";
       toast.error("Trello export failed", { description: message });
     } finally {
-      setIsSending(false);
+      setIsSendingTrello(false);
+    }
+  };
+
+  const handleSendToJira = async () => {
+    setIsSendingJira(true);
+    try {
+      const { created, failed } = await sendTasksToJira(meetingId, result.tasks);
+      if (failed > 0) {
+        toast.warning("Partially exported to Jira", {
+          description: `${created} issues created, ${failed} failed.`,
+        });
+      } else {
+        toast.success("Tasks sent to Jira!", {
+          description: `${created} issues created successfully.`,
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unknown error";
+      toast.error("Jira export failed", { description: message });
+    } finally {
+      setIsSendingJira(false);
     }
   };
 
@@ -88,15 +110,24 @@ const OutputDashboard = ({ result, meetingId }: OutputDashboardProps) => {
         </div>
       </Tabs>
 
-      <div className="mt-4 pt-4 border-t border-border">
+      <div className="mt-4 pt-4 border-t border-border flex gap-2">
         <Button
           variant="outline"
-          className="w-full gap-2"
+          className="flex-1 gap-2"
           onClick={handleSendToTrello}
-          disabled={isSending}
+          disabled={isSendingTrello}
         >
-          <Send className={`w-4 h-4 ${isSending ? "animate-pulse" : ""}`} />
-          {isSending ? "Sending to Trello..." : "Send Tasks to Trello"}
+          <Send className={`w-4 h-4 ${isSendingTrello ? "animate-pulse" : ""}`} />
+          {isSendingTrello ? "Sending..." : "Trello"}
+        </Button>
+        <Button
+          variant="outline"
+          className="flex-1 gap-2"
+          onClick={handleSendToJira}
+          disabled={isSendingJira}
+        >
+          <Bug className={`w-4 h-4 ${isSendingJira ? "animate-pulse" : ""}`} />
+          {isSendingJira ? "Sending..." : "Jira"}
         </Button>
       </div>
     </div>

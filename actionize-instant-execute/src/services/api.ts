@@ -3,7 +3,7 @@
  * All backend communication and response adaptation lives here.
  */
 
-import type { MeetingResult, Task, UserRecord, MeetingListItem, DashboardTask } from "@/data/mockData";
+import type { MeetingResult, Task, UserRecord, MeetingListItem, DashboardTask, ReviewTask, TaskCandidate } from "@/data/mockData";
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3001";
 
@@ -141,15 +141,19 @@ export async function sendTasksToTrello(
   meetingId: string,
   tasks: Task[]
 ): Promise<{ created: number; failed: number }> {
-  const backendTasks = tasks.map((t) => ({
-    title: t.title,
-    description: t.title,
-    assigneeId: "",
-    assigneeName: t.assignee,
-    assigneeRole: "",
-    dueDate: t.dueDate,
-    priority: t.priority === "critical" ? "high" : t.priority,
-  }));
+  const backendTasks = tasks.map((t) => {
+    const assigneeName = t.assignee ? t.assignee.split(" · ")[0].trim() : "";
+    const assigneeRole = t.assignee ? t.assignee.split(" · ")[1]?.trim() ?? "" : "";
+    return {
+      title: t.title,
+      description: t.title,
+      assigneeId: "",
+      assigneeName,
+      assigneeRole,
+      dueDate: t.dueDate,
+      priority: t.priority === "critical" ? "high" : t.priority,
+    };
+  });
 
   const res = await fetch(`${API_BASE}/send-to-trello`, {
     method: "POST",
@@ -221,6 +225,44 @@ export async function deleteUser(id: string): Promise<void> {
   }
 }
 
+// ─── Jira export ──────────────────────────────────────────────────────────────
+
+export async function sendTasksToJira(
+  meetingId: string,
+  tasks: Task[]
+): Promise<{ created: number; failed: number }> {
+  const backendTasks = tasks.map((t) => {
+    const assigneeName = t.assignee ? t.assignee.split(" · ")[0].trim() : "";
+    const assigneeRole = t.assignee ? t.assignee.split(" · ")[1]?.trim() ?? "" : "";
+    return {
+      title: t.title,
+      description: t.title,
+      assigneeId: "",
+      assigneeName,
+      assigneeRole,
+      dueDate: t.dueDate,
+      priority: t.priority === "critical" ? "high" : t.priority,
+    };
+  });
+
+  const res = await fetch(`${API_BASE}/send-to-jira`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ meetingId, tasks: backendTasks }),
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error ?? `Jira error ${res.status}`);
+  }
+
+  const data = await res.json();
+  return {
+    created: (data.created as unknown[]).length,
+    failed: (data.failed as unknown[]).length,
+  };
+}
+
 // ─── Dashboard / Meetings ─────────────────────────────────────────────────────
 
 export async function fetchMeetings(): Promise<MeetingListItem[]> {
@@ -236,3 +278,248 @@ export async function fetchMeetingTasks(meetingId: string): Promise<DashboardTas
   const data = await res.json();
   return data.tasks as DashboardTask[];
 }
+
+// ─── Guided Workflow API ──────────────────────────────────────────────────────
+
+export async function processTranscriptDryRun(
+  transcript: string,
+  participants: string[]
+): Promise<{
+  reviewTasks: ReviewTask[];
+  blockers: { participant: string; blocker: string }[];
+  updates: { participant: string; update: string }[];
+  summary: string;
+  totalTasks: number;
+  totalBlockers: number;
+}> {
+  const res = await fetch(`${API_BASE}/process-transcript?persist=false`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transcript, participants }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error ?? `Server error ${res.status}`);
+  }
+  const data = await res.json();
+  const reviewTasks: ReviewTask[] = (data.tasks as (BackendAssignedTask & { confidenceScore?: number; candidates?: TaskCandidate[] })[]).map(
+    (t, i) => ({
+      id: `rt-${i}`,
+      title: t.title,
+      description: t.description,
+      suggestedAssigneeId: t.assigneeId,
+      suggestedAssigneeName: t.assigneeName,
+      suggestedAssigneeRole: t.assigneeRole,
+      confidenceScore: t.confidenceScore ?? 75,
+      candidates: t.candidates ?? [],
+      dueDate: t.dueDate,
+      priority: t.priority,
+      decision: 'pending' as const,
+      finalAssigneeId: t.assigneeId,
+      finalAssigneeName: t.assigneeName,
+      finalAssigneeRole: t.assigneeRole,
+      isBlocker: false,
+    })
+  );
+  return {
+    reviewTasks,
+    blockers: data.blockers ?? [],
+    updates: data.updates ?? [],
+    summary: data.managerReport?.summary ?? '',
+    totalTasks: data.managerReport?.totalTasks ?? reviewTasks.length,
+    totalBlockers: data.managerReport?.totalBlockers ?? (data.blockers ?? []).length,
+  };
+}
+
+export async function persistMeeting(payload: {
+  transcript: string;
+  participants: string[];
+  context?: string;
+  summary: string;
+  totalTasks: number;
+  totalBlockers: number;
+  tasks: {
+    title: string;
+    description: string;
+    assigneeId: string;
+    assigneeName: string;
+    assigneeRole: string;
+    dueDate: string;
+    priority: string;
+    confidenceScore?: number;
+  }[];
+  blockers: { participant: string; blocker: string }[];
+  updates: { participant: string; update: string }[];
+}): Promise<{ meetingId: string; taskCount: number }> {
+  const res = await fetch(`${API_BASE}/meetings/persist`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error ?? `Persist error ${res.status}`);
+  }
+  return res.json();
+}
+
+// ─── Onboarding API ───────────────────────────────────────────────────────────
+
+function getAuthHeaders(): Record<string, string> {
+  const token = localStorage.getItem("token");
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return headers;
+}
+
+export interface OnboardingStatus {
+  started: boolean;
+  completed: boolean;
+  current_step: number;
+  progress_pct: number;
+  current_step_name: string | null;
+}
+
+export interface OnboardingSummary {
+  steps_completed: number;
+  steps_skipped: number;
+  total_steps: number;
+  integrations_connected: number;
+  tasks_created: number;
+  steps: { step: string; status: string; completed_at: string | null }[];
+}
+
+export async function getOnboardingStatus(): Promise<OnboardingStatus> {
+  const res = await fetch(`${API_BASE}/onboarding/status`, { headers: getAuthHeaders() });
+  if (!res.ok) throw new Error(`Failed to get onboarding status (${res.status})`);
+  return res.json();
+}
+
+export async function getOnboardingSummary(): Promise<OnboardingSummary> {
+  const res = await fetch(`${API_BASE}/onboarding/summary`, { headers: getAuthHeaders() });
+  if (!res.ok) throw new Error(`Failed to get onboarding summary (${res.status})`);
+  return res.json();
+}
+
+export async function submitOnboardingRole(payload: { role: string; customRole?: string }): Promise<void> {
+  const res = await fetch(`${API_BASE}/onboarding/step-1/role`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify(payload),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to save role"); }
+}
+
+export async function submitOnboardingProfile(payload: {
+  name?: string; title?: string; timezone?: string; bio?: string; avatar_url?: string; useGravatar?: boolean;
+}): Promise<{ avatar_url?: string }> {
+  const res = await fetch(`${API_BASE}/onboarding/step-2/profile`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify(payload),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to save profile"); }
+  return res.json();
+}
+
+export async function submitOnboardingResponsibilities(payload: {
+  responsibilities: string[]; capacity: string; skill_level: string;
+}): Promise<void> {
+  const res = await fetch(`${API_BASE}/onboarding/step-3/responsibilities`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify(payload),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to save responsibilities"); }
+}
+
+export async function submitOnboardingNotifications(payload: {
+  email_enabled: boolean; email_frequency: string; inapp_enabled: boolean;
+  inapp_sound: boolean; slack_enabled: boolean;
+  quiet_hours_start?: string; quiet_hours_end?: string; critical_alerts?: string[];
+}): Promise<void> {
+  const res = await fetch(`${API_BASE}/onboarding/step-4/notifications`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify(payload),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to save notifications"); }
+}
+
+export async function submitOnboardingTeamConfirm(payload: {
+  team_id?: string; confirmed: boolean; invite_members?: { email: string; role: string }[];
+}): Promise<void> {
+  const res = await fetch(`${API_BASE}/onboarding/step-5/team-confirm`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify(payload),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to confirm team"); }
+}
+
+export async function submitOnboardingFirstTask(payload: {
+  title: string; description?: string; priority?: string; due_date?: string;
+}): Promise<{ task_id: string }> {
+  const res = await fetch(`${API_BASE}/onboarding/step-7/task`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify(payload),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to create task"); }
+  return res.json();
+}
+
+export async function completeOnboarding(): Promise<{ message: string; stats: Record<string, number> }> {
+  const res = await fetch(`${API_BASE}/onboarding/step-8/complete`, {
+    method: "POST", headers: getAuthHeaders(),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to complete onboarding"); }
+  return res.json();
+}
+
+export async function skipOnboardingStep(step: string, reason?: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/onboarding/${step}/skip`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify({ reason }),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to skip step"); }
+}
+
+export async function getUserIntegrations(): Promise<string[]> {
+  const res = await fetch(`${API_BASE}/onboarding/integrations`, { headers: getAuthHeaders() });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data.integrations as { integration_type: string }[]).map((i) => i.integration_type);
+}
+
+export async function connectIntegration(type: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/onboarding/integrations/connect`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify({ integration_type: type, token: "pending" }),
+  });
+  if (!res.ok) throw new Error(`Failed to connect ${type}`);
+}
+
+export async function completeOnboardingStep(step: string, data?: Record<string, unknown>): Promise<void> {
+  const res = await fetch(`${API_BASE}/onboarding/${step}/complete`, {
+    method: "POST", headers: getAuthHeaders(), body: JSON.stringify(data ?? {}),
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error((e as any).error ?? "Failed to complete step"); }
+}
+
+export async function getOnboardingStepProgress(step: string): Promise<{ step: string; step_data: Record<string, unknown>; completed_at: string | null; skipped_at: string | null }> {
+  const res = await fetch(`${API_BASE}/onboarding/progress/${step}`, { headers: getAuthHeaders() });
+  if (!res.ok) throw new Error(`Failed to get step progress (${res.status})`);
+  return res.json();
+}
+
+export async function updateTask(
+  id: string,
+  updates: {
+    status?: 'pending' | 'in_progress' | 'done' | 'blocked';
+    assignee_id?: string;
+    assignee_name?: string;
+    assignee_role?: string;
+    priority?: string;
+    due_date?: string;
+  }
+): Promise<DashboardTask> {
+  const res = await fetch(`${API_BASE}/tasks/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error ?? `Update task error ${res.status}`);
+  }
+  const data = await res.json();
+  return data.task as DashboardTask;
+}
+

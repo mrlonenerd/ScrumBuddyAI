@@ -65,9 +65,79 @@ export interface DashboardTask {
   priority: "low" | "medium" | "high" | null;
   trello_card_id: string | null;
   trello_card_url: string | null;
+  jira_issue_key: string | null;
+  jira_issue_url: string | null;
   trello_status: TrelloStatus;
+  status: 'pending' | 'in_progress' | 'done' | 'blocked' | null;
   created_at: string;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+// ─── Agent Workflow Types ─────────────────────────────────────────────────────
+
+export type AgentStage = 1 | 2 | 3 | 4 | 5;
+
+export interface TaskCandidate {
+  userId: string;
+  name: string;
+  role: string;
+  score: number;
+}
+
+export interface ReviewTask {
+  id: string;
+  title: string;
+  description: string;
+  suggestedAssigneeId: string;
+  suggestedAssigneeName: string;
+  suggestedAssigneeRole: string;
+  confidenceScore: number; // 0-100
+  candidates: TaskCandidate[];
+  dueDate: string;
+  priority: 'low' | 'medium' | 'high';
+  // After user review:
+  decision: 'pending' | 'accepted' | 'reassigned' | 'blocker' | 'skipped';
+  finalAssigneeId: string;
+  finalAssigneeName: string;
+  finalAssigneeRole: string;
+  isBlocker: boolean;
+}
+
+export interface AgentSession {
+  stage: AgentStage;
+  // Stage 2
+  transcript: string;
+  participants: string[];
+  context: string;
+  // Stage 3 (from dry-run)
+  meetingId?: string;
+  reviewTasks: ReviewTask[];
+  extractedBlockers: { participant: string; blocker: string }[];
+  extractedUpdates: { participant: string; update: string }[];
+  managerSummary: string;
+  // Stage 4
+  confirmedMeetingId?: string;
+  trelloSyncStatus: 'idle' | 'syncing' | 'success' | 'failed';
+  trelloCardCount: number;
+  jiraSyncStatus: 'idle' | 'syncing' | 'success' | 'failed';
+  jiraIssueCount: number;
+}
+
+export const INITIAL_SESSION: AgentSession = {
+  stage: 1,
+  transcript: '',
+  participants: [],
+  context: '',
+  reviewTasks: [],
+  extractedBlockers: [],
+  extractedUpdates: [],
+  managerSummary: '',
+  trelloSyncStatus: 'idle',
+  trelloCardCount: 0,
+  jiraSyncStatus: 'idle',
+  jiraIssueCount: 0,
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 

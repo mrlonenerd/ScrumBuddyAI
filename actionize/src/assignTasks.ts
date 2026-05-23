@@ -59,16 +59,26 @@ export async function assignTasks(extractedTasks: ExtractedTask[]): Promise<Assi
   }
 
   return extractedTasks.map((task) => {
-    let bestUser: User = users[0];
-    let bestScore = -1;
+    // Score every user for this task
+    const scored = users
+      .map((user) => ({ user, score: scoreUserForTask(user, task) }))
+      .sort((a, b) => b.score - a.score);
 
-    for (const user of users) {
-      const score = scoreUserForTask(user, task);
-      if (score > bestScore) {
-        bestScore = score;
-        bestUser = user;
-      }
-    }
+    const best = scored[0];
+    const bestUser = best.user;
+    const bestScore = best.score;
+
+    // Confidence: normalise against max possible score (role match=10 + up to 2 keyword hits)
+    const MAX_SCORE = 12;
+    const confidenceScore = Math.min(100, Math.round((bestScore / MAX_SCORE) * 100));
+
+    // Top-3 candidates (may be fewer if team is small)
+    const candidates = scored.slice(0, 3).map(({ user, score }) => ({
+      userId: user.id,
+      name: user.name,
+      role: user.role,
+      score,
+    }));
 
     return {
       title: task.title,
@@ -78,6 +88,8 @@ export async function assignTasks(extractedTasks: ExtractedTask[]): Promise<Assi
       assigneeRole: bestUser.role,
       dueDate: task.dueDate,
       priority: task.priority,
+      confidenceScore,
+      candidates,
     };
   });
 }
